@@ -83,9 +83,9 @@ jobs:
     needs: [build]
     env:
       REGISTRY: ghcr.io
-      IMAGE_NAME: ${{ github.repository }}
     outputs:
       image_tag: ${{ steps.set_output.outputs.image_tag }}
+      image_name: ${{ steps.image_name.outputs.image_name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -95,6 +95,12 @@ jobs:
         with:
           name: build-artifacts
           path: dist/
+
+      - name: Set lowercase image name
+        id: image_name
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: echo "image_name=$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -110,7 +116,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          images: ${{ env.REGISTRY }}/${{ steps.image_name.outputs.image_name }}
           tags: |
             type=sha,format=long
             type=ref,event=branch
@@ -128,7 +134,7 @@ jobs:
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@master
         with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+          image-ref: ${{ env.REGISTRY }}/${{ steps.image_name.outputs.image_name }}:sha-${{ github.sha }}
           format: 'table'
           exit-code: '1'
           ignore-unfixed: true
@@ -166,7 +172,7 @@ jobs:
       - name: Update Kubernetes deployment file
         env:
           IMAGE_TAG: sha-${{ github.sha }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY: ${{ needs.docker.outputs.image_name }}
           REGISTRY: ghcr.io
         run: |
           # Define the new image with tag
