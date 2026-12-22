@@ -70,21 +70,22 @@ jobs:
           name: build-artifacts
           path: dist/
 
-      - name: Set lowercase image name
-        id: image_name
-        env:
-          GITHUB_REPOSITORY: ${{ github.repository }}
-        run: echo "image_name=$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
-      - name: Set canonical image reference
+      - name: Normalize image name and create canonical reference
         id: image_ref
         env:
-          REGISTRY: ${{ env.REGISTRY }}
-          IMAGE_NAME: ${{ steps.image_name.outputs.image_name }}
-          GITHUB_SHA: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        shell: bash
         run: |
-          IMAGE_REF="${REGISTRY}/${IMAGE_NAME}:sha-${GITHUB_SHA}"
-          echo "image_ref=${IMAGE_REF}" >> "$GITHUB_OUTPUT"
+          IMAGE_NAME="$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="${REGISTRY}/${IMAGE_NAME}:sha-${COMMIT_SHA}"
+          if [[ "$IMAGE_REF" =~ [A-Z] ]]; then
+            echo "::error::Docker image reference contains uppercase characters: $IMAGE_REF"
+            exit 1
+          fi
+          echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "image_ref=$IMAGE_REF" >> "$GITHUB_OUTPUT"
+          echo "Scanning and publishing image: $IMAGE_REF"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -99,20 +100,26 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ steps.image_name.outputs.image_name }}
+          images: ${{ env.REGISTRY }}/${{ steps.image_ref.outputs.image_name }}
           tags: |
             type=sha,format=long
             type=ref,event=branch
             latest
 
-      - name: Build Docker image
+      # Load exactly the canonical tag locally so Trivy scans the same reference.
+      - name: Build Docker image for scanning
         uses: docker/build-push-action@v5
         with:
           context: .
           push: false
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.image_ref.outputs.image_ref }}
           labels: ${{ steps.meta.outputs.labels }}
           load: true
+
+      - name: Verify local image reference
+        env:
+          IMAGE_REF: ${{ steps.image_ref.outputs.image_ref }}
+        run: docker image inspect "$IMAGE_REF" > /dev/null
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@0.28.0
@@ -152,10 +159,10 @@ jobs:
       - name: Update Kubernetes deployment file
         env:
           IMAGE_TAG: ${{ needs.docker.outputs.image_tag }}
-          GITHUB_REPOSITORY: ${{ needs.docker.outputs.image_name }}
+          IMAGE_NAME: ${{ needs.docker.outputs.image_name }}
           REGISTRY: ghcr.io
         run: |
-          NEW_IMAGE="${REGISTRY}/${GITHUB_REPOSITORY}:${IMAGE_TAG}"
+          NEW_IMAGE="${REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
           sed -i "s|image: ${REGISTRY}/.*|image: ${NEW_IMAGE}|g" kubernetes/deployment.yaml
           echo "Updated deployment to use image: ${NEW_IMAGE}"
           grep -A 1 "image:" kubernetes/deployment.yaml
